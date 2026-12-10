@@ -1,6 +1,6 @@
 [project]
 name = "maibot-matrix-adapter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Matrix message gateway for MaiBot, built on matrix-nio and vodozemac"
 authors = [{name = "Stanley-233"}]
 requires-python = ">=3.12"

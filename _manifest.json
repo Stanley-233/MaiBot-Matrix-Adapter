@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "id": "stanley.matrix-adapter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "Matrix 适配器",
-  "description": "基于 matrix-nio 与 vodozemac 的 Matrix 双向消息网关，支持加密房间、图片、表情、语音、@、回复引用与表态通知。",
+  "description": "基于 matrix-nio 与 vodozemac 的 Matrix 双向消息网关，支持加密房间、图片、贴纸、语音、@、回复引用、表态收发，以及机器人消息的编辑与撤回。",
   "author": {"name": "Stanley-233", "url": "https://github.com/Stanley-233"},
   "license": "MIT",
   "urls": {

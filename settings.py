@@ -10,7 +10,7 @@ class PluginSettings(PluginConfigBase):
     __ui_order__: ClassVar[int] = 0
 
     enabled: bool = Field(default=False, description="启用 Matrix 连接")
-    config_version: str = Field(default="0.1.0", description="配置版本")
+    config_version: str = Field(default="0.2.0", description="配置版本")
 
 
 class MatrixSettings(PluginConfigBase):
