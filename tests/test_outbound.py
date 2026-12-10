@@ -22,6 +22,7 @@ try:
         RoomEncryptedAudio,
         RoomEncryptedImage,
         RoomMessageText,
+        RoomRedactResponse,
         RoomSendResponse,
         ShareGroupSessionResponse,
         StickerEvent,
@@ -179,6 +180,26 @@ class OutboundEventTest(unittest.IsolatedAsyncioTestCase):
         self.session.settings.plaintext_outbound = True
         await self.session.send_text(ROOM, "PLAINTEXT PROBE")
         self.assertIsInstance(Event.parse_event(self.sent[-1]), RoomMessageText)
+
+    async def test_encrypted_edit_replaces_the_original_text(self) -> None:
+        await self.session.edit_text(ROOM, "$original", "new")
+        content = self.sent[-1]["content"]
+        self.assertEqual(content["body"], "* new")
+        self.assertEqual(content["m.new_content"]["body"], "new")
+        relation = {"rel_type": "m.replace", "event_id": "$original"}
+        self.assertEqual(content["m.relates_to"], relation)
+        encrypted = json.loads(self.client._send.await_args.args[3])
+        self.assertEqual(encrypted["m.relates_to"], relation)
+
+    async def test_redaction_uses_native_endpoint_and_stable_transaction(self) -> None:
+        with patch.object(self.client, "_send", new=AsyncMock(return_value=RoomRedactResponse("$redact", ROOM))) as send:
+            await self.session.redact(ROOM, "$part")
+            await self.session.redact(ROOM, "$part")
+            self.assertEqual(send.await_args_list[0], send.await_args_list[1])
+            response, verb, path, _ = send.await_args.args
+            self.assertIs(response, RoomRedactResponse)
+            self.assertEqual(verb, "PUT")
+            self.assertIn("/redact/%24part/", path)
 
     async def test_encrypted_media_types_after_decryption(self) -> None:
         for kind, filename, event_class in (

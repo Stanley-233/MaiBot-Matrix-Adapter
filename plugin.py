@@ -19,13 +19,14 @@ from maibot_sdk import (
 )
 from maibot_sdk.types import ToolParameterInfo, ToolParamType
 
-from nio import MegolmEvent, ReactionEvent, RoomMessage, StickerEvent
+from nio import MegolmEvent, ReactionEvent, RedactedEvent, RoomMessage, StickerEvent
 
 from .client import (
     MatrixAuthError,
     MatrixLoginError,
     MatrixSession,
     ensure_encryption_available,
+    transaction_id,
 )
 from .codec import (
     PLATFORM,
@@ -37,7 +38,7 @@ from .codec import (
     reply_target,
 )
 from .settings import AdapterSettings
-from .storage import AdapterStore
+from .storage import AdapterStore, SentPart
 
 GATEWAY_NAME = "matrix_gateway"
 MAX_GATEWAY_MESSAGE_BYTES = 16 * 1024 * 1024 - 64 * 1024
@@ -313,6 +314,23 @@ class MatrixAdapterPlugin(MaiBotPlugin):
 
     async def _handle_event(self, room_id: str, event: Any, session: MatrixSession) -> None:
         try:
+            if isinstance(event, RedactedEvent):
+                await self._require_store().record_redaction(room_id, event.event_id)
+                return
+            if event.source.get("type") == "m.room.redaction":
+                # 房间版本 11 起 redacts 位于 content；nio 0.26 可能将它解析为 BadEvent。
+                nested = (event.source.get("content") or {}).get("redacts")
+                legacy = event.source.get("redacts")
+                target = nested or legacy
+                if nested and legacy and nested != legacy:
+                    room = session.room(room_id)
+                    version = str(room.room_version) if room else ""
+                    if not version.isdecimal():
+                        return
+                    target = nested if int(version) >= 11 else legacy
+                if isinstance(target, str) and target:
+                    await self._require_store().record_redaction(room_id, target)
+                return
             if isinstance(event, MegolmEvent):
                 self.ctx.logger.debug(
                     "Matrix 事件无法解密，已自动请求房间密钥: %s", event.event_id
@@ -343,13 +361,21 @@ class MatrixAdapterPlugin(MaiBotPlugin):
         self, room_id: str, event: Any, session: MatrixSession
     ) -> None:
         sender = str(event.sender)
-        if not sender or sender == session.user_id:
-            return
         content = event.source.get("content") or {}
         if not isinstance(content, dict):
             return
-        if content.get("m.new_content") is not None:
-            return  # 编辑事件不重复进入聊天流。
+        relation = content.get("m.relates_to")
+        if isinstance(relation, dict) and relation.get("rel_type") == "m.replace":
+            new_content = content.get("m.new_content")
+            target = relation.get("event_id")
+            if (isinstance(target, str) and target and isinstance(new_content, dict)
+                    and isinstance(new_content.get("body"), str) and sender):
+                await self._require_store().record_edit(
+                    event.event_id, target, room_id, sender, new_content["body"], event.server_timestamp
+                )
+            return
+        if not sender or sender == session.user_id or "m.new_content" in content:
+            return
 
         store = self._require_store()
         body = str(content.get("body", ""))
@@ -462,6 +488,8 @@ class MatrixAdapterPlugin(MaiBotPlugin):
             return None, None
         target = str(reply["event_id"])
         context = await self._require_store().message_meta(target)
+        if context is not None and context["room_id"] != room_id:
+            context = None
         if context is not None:
             context["sender_name"] = session.user_name(
                 context.get("room_id") or room_id, context.get("sender", "")
@@ -586,15 +614,105 @@ class MatrixAdapterPlugin(MaiBotPlugin):
             async with self._send_lock:
                 session, room_id = await self._tool_room(stream_id)
                 target, key = msg_id.strip(), key.strip()
+                store = self._require_store()
+                if target and not target.startswith("$"):
+                    parts = await store.sent_parts(session.user_id, room_id, target)
+                    target = next((part.event_id for part in parts if not part.redacted), "")
                 if not target.startswith("$") or not key:
                     raise ValueError("请提供 Matrix 消息 ID 和表态")
-                cached = await self._require_store().message_meta(target)
+                cached = await store.message_meta(target)
                 if cached is None:
                     await session.get_room_event(room_id, target)
                 elif cached["room_id"] != room_id:
                     raise ValueError("目标消息不在当前房间内")
                 event_id = await session.send_reaction(room_id, target, key)
             return {"success": True, "content": f"已添加 {key} 表态", "event_id": event_id}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    async def _own_parts(self, session: MatrixSession, room: str, target: str) -> list[SentPart]:
+        store = self._require_store()
+        parts = await store.sent_parts(session.user_id, room, target)
+        if parts:
+            return parts
+        # 升级前发出的消息尚无本地映射，向当前房间核实作者与类型。
+        if not target.startswith("$"):
+            raise ValueError("当前聊天找不到这条机器人消息")
+        event = await session.get_room_event(room, target)
+        if event.sender != session.user_id or event.event_id != target:
+            raise ValueError("只能操作机器人自己发送的消息")
+        if isinstance(event, RedactedEvent):
+            return [SentPart(target, target, "redacted", True)]
+        if isinstance(event, MegolmEvent):
+            # 可以根据事件信封核实撤回权限。拿到密钥后再判断内容是否可编辑。
+            return [SentPart(target, target, "encrypted", False)]
+        if not isinstance(event, (RoomMessage, StickerEvent)):
+            raise ValueError("目标不是可操作的聊天消息，或已被撤回")
+        content = event.source.get("content") or {}
+        if "m.new_content" in content:
+            raise ValueError("请使用原消息 ID")
+        kind = "text" if content.get("msgtype") == "m.text" else "media"
+        await store.record_part(target, target, room, session.user_id, kind, str(content.get("body", "")))
+        return [SentPart(target, target, kind, False)]
+
+    async def _redact_parts(self, session: MatrixSession, room: str, parts: list[SentPart]) -> None:
+        store = self._require_store()
+        for part in parts:
+            events = await store.edit_ids(room, part.event_id, session.user_id)
+            if not part.redacted:
+                events.append(part.event_id)
+            for event_id in events:
+                await session.redact(room, event_id)
+                await store.record_redaction(room, event_id)
+
+    @Tool(
+        "matrix_recall", platforms=PLATFORM, description="撤回当前聊天中机器人发送的整条消息，包括所有分段。",
+        parameters=[MESSAGE_ID_PARAM],
+    )
+    async def tool_recall(self, msg_id: str, stream_id: str = "", **kwargs: Any) -> Dict[str, Any]:
+        try:
+            async with self._send_lock:
+                session, room = await self._tool_room(stream_id)
+                parts = await self._own_parts(session, room, msg_id.strip())
+                await self._redact_parts(session, room, parts)
+            return {"success": True, "content": "消息已撤回"}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    @Tool(
+        "matrix_edit", platforms=PLATFORM, description="修改当前聊天中机器人发送的纯文本消息。提供完整的新正文。",
+        parameters=[MESSAGE_ID_PARAM, ToolParameterInfo(
+            name="text", param_type=ToolParamType.STRING, description="替换后的完整纯文本", required=True
+        )],
+    )
+    async def tool_edit(self, msg_id: str, text: str, stream_id: str = "", **kwargs: Any) -> Dict[str, Any]:
+        try:
+            async with self._send_lock:
+                session, room = await self._tool_room(stream_id)
+                history = await self._own_parts(session, room, msg_id.strip())
+                parts = [part for part in history if not part.redacted]
+                if not parts or any(part.kind != "text" for part in parts):
+                    raise ValueError("只能编辑尚未撤回的纯文本消息")
+                if not text.strip():
+                    raise ValueError("新正文不能为空")
+                chunks = await asyncio.to_thread(
+                    encode_message, [{"type": "text", "data": text}], self.config.matrix.text_chunk_chars
+                )
+                store = self._require_store()
+                last_event = history[-1].event_id
+                for index, chunk in enumerate(chunks):
+                    body = chunk["body"]
+                    if index < len(parts):
+                        original = parts[index].event_id
+                        event = await session.edit_text(room, original, body)
+                        await store.record_edit(event, original, room, session.user_id, body)
+                    else:
+                        tx_id = transaction_id("extend", room, last_event, body)
+                        event = await session.send_text(room, body, tx_id=tx_id)
+                        await store.record_part(parts[0].message_id, event, room, session.user_id, "text", body)
+                        last_event = event
+                await self._redact_parts(session, room, parts[len(chunks):])
+            return {"success": True, "content": "消息已编辑"}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
@@ -644,8 +762,10 @@ class MatrixAdapterPlugin(MaiBotPlugin):
                 if not parts:
                     raise ValueError("出站消息为空")
                 await self._stop_typing(room_id)
+                message_id = str(message.get("message_id") or "")
                 for index, part in enumerate(parts):
                     prefix = reply_to if index == 0 else None
+                    tx_id = transaction_id("send", room_id, message_id, str(index)) if message_id else None
                     if part["kind"] == "text":
                         event_id = await session.send_text(
                             room_id,
@@ -653,6 +773,7 @@ class MatrixAdapterPlugin(MaiBotPlugin):
                             part["html"],
                             part["mentions"],
                             prefix,
+                            tx_id=tx_id,
                         )
                     else:
                         event_id = await session.send_media(
@@ -661,8 +782,13 @@ class MatrixAdapterPlugin(MaiBotPlugin):
                             part["binary"],
                             part["filename"],
                             prefix,
+                            tx_id=tx_id,
                         )
                     sent.append(event_id)
+                    await self._require_store().record_part(
+                        message_id or sent[0], event_id, room_id, session.user_id,
+                        part["kind"], part["body"] if part["kind"] == "text" else part["filename"],
+                    )
                 return {
                     "success": True,
                     "external_message_id": sent[0],

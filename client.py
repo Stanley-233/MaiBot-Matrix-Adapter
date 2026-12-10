@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from nio import (
     Api,
@@ -19,6 +20,7 @@ from nio import (
     LoginError,
     OlmUnverifiedDeviceError,
     RoomGetEventResponse,
+    RoomRedactResponse,
     RoomSendError,
     RoomSendResponse,
     SendRetryError,
@@ -37,6 +39,11 @@ from .settings import MatrixSettings
 from .storage import AdapterStore
 
 SyncHandler = Callable[[SyncResponse], Awaitable[None]]
+
+
+def transaction_id(*fields: str) -> str:
+    """同一发送操作重试时复用事务 ID，即使上一次的回执丢失。"""
+    return str(uuid5(NAMESPACE_URL, json.dumps(fields, ensure_ascii=False)))
 
 
 def safe_store_name(user_id: str) -> str:
@@ -399,6 +406,22 @@ class MatrixSession:
         content = {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}}
         return await self._send_plaintext(room_id, "m.reaction", content, str(uuid4()))
 
+    async def redact(self, room_id: str, event_id: str) -> None:
+        assert self.client is not None
+        tx_id = transaction_id("redact", room_id, event_id)
+        response = await self.client.room_redact(room_id, event_id, tx_id=tx_id)
+        if not isinstance(response, RoomRedactResponse):
+            raise MatrixSendError(f"撤回消息 {event_id} 失败: {response}")
+
+    async def edit_text(self, room_id: str, event_id: str, body: str) -> str:
+        return await self.send_event(room_id, "m.room.message", {
+            "msgtype": "m.text",
+            "body": "* " + body,
+            "m.new_content": {"msgtype": "m.text", "body": body, "m.mentions": {}},
+            "m.relates_to": {"rel_type": "m.replace", "event_id": event_id},
+            "m.mentions": {},
+        })
+
     async def send_typing(self, room_id: str, typing: bool, timeout_ms: int = 4000) -> None:
         if self.client is None:
             return
@@ -439,6 +462,7 @@ class MatrixSession:
         binary: bytes,
         filename: str,
         reply_to: Optional[str] = None,
+        tx_id: Optional[str] = None,
     ) -> str:
         """发送图片、表情或语音，并返回事件 ID。"""
 
@@ -456,7 +480,7 @@ class MatrixSession:
             content = {"msgtype": "m.image", "body": filename, "info": info, **attachment}
         if reply_to:
             content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
-        return await self.send_event(room_id, event_type, content)
+        return await self.send_event(room_id, event_type, content, tx_id)
 
     async def send_text(
         self,
@@ -465,6 +489,7 @@ class MatrixSession:
         html: str = "",
         mentions: Optional[List[str]] = None,
         reply_to: Optional[str] = None,
+        tx_id: Optional[str] = None,
     ) -> str:
         content: Dict[str, Any] = {"msgtype": "m.text", "body": body}
         if html:
@@ -475,7 +500,7 @@ class MatrixSession:
         if reply_to:
             content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         # m.text 是 msgtype；此事件类型也会原样写入 Megolm 的加密载荷。
-        return await self.send_event(room_id, "m.room.message", content)
+        return await self.send_event(room_id, "m.room.message", content, tx_id)
 
 
 def ensure_encryption_available() -> None:

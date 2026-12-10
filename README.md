@@ -29,7 +29,7 @@ git clone https://github.com/Stanley-233/MaiBot-Matrix-Adapter.git
 - ✅ 【实验性】加密附件上传与下载
 - ✅ 在插件配置页更换机器人头像与修改昵称
 - 🚧 线程（`m.thread`）
-- 🚧 消息编辑与撤回
+- ✅ 编辑机器人发出的纯文本消息、撤回机器人发出的消息，接收编辑与撤回并更新本地引用摘要
 - 🚧 视频与通用文件收发
 - 🚧 手动设备验证与 SAS emoji 验证
 - ❌ 合并转发
@@ -38,6 +38,8 @@ git clone https://github.com/Stanley-233/MaiBot-Matrix-Adapter.git
 - ❌ 房间内 emoji 验证
 
 本适配器使用的 Matrix Python SDK 的上游支持情况见[功能列表](https://github.com/matrix-nio/matrix-nio#features)。
+
+机器人可在当前聊天使用 `matrix_edit` 提交完整的新正文，或使用 `matrix_recall` 撤回整条消息。新版会保存每个已发送分段的 Matrix 事件 ID，重启后仍能整条操作。升级前的消息可用原 Matrix 事件 ID 操作对应单段。对方编辑或撤回消息后，后续引用会显示新正文或撤回标记；MaiBot 已接收的历史记录保持原样。
 
 ## 配置项
 
