@@ -279,6 +279,29 @@ class MatrixSession:
 
     # ------------------------------------------------------------------ 收发动作
 
+    async def apply_profile(self, display_name: str, avatar_file: str) -> None:
+        assert self.client is not None
+        display_name, avatar_file = display_name.strip(), avatar_file.strip()
+        if not display_name and not avatar_file:
+            raise ValueError("请先填写昵称或头像文件")
+        if avatar_file:
+            path = (self.data_dir / avatar_file).resolve()
+            if Path(avatar_file).is_absolute() or not path.is_relative_to(self.data_dir.resolve()):
+                raise ValueError("头像文件必须使用插件数据目录内的相对路径")
+            binary = await asyncio.to_thread(path.read_bytes)
+            mime = media.guess_mime("", binary)
+            if not mime.startswith("image/"):
+                raise ValueError("头像需要 PNG、JPEG、GIF 或 WebP 图片")
+            attachment = await media.upload(self.client, binary, path.name, mime, encrypted=False)
+            response = await self.client.set_avatar(attachment["url"])
+            if isinstance(response, ErrorResponse):
+                raise MatrixError(f"更新头像失败: {response}")
+        if display_name:
+            response = await self.client.set_displayname(display_name)
+            if isinstance(response, ErrorResponse):
+                detail = "头像已更新，" if avatar_file else ""
+                raise MatrixError(f"{detail}更新昵称失败: {response}")
+
     async def join(self, room_id: str) -> None:
         """加入房间。
 

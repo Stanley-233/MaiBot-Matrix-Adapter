@@ -27,7 +27,7 @@ git clone https://github.com/Stanley-233/MaiBot-Matrix-Adapter.git
 - ✅ 已读回执与输入状态
 - ✅ 【实验性】加密房间收发
 - ✅ 【实验性】加密附件上传与下载
-- 🚧 更换头像与修改昵称
+- ✅ 在插件配置页更换机器人头像与修改昵称
 - 🚧 发送表态
 - 🚧 线程（`m.thread`）
 - 🚧 消息编辑与撤回
@@ -50,6 +50,8 @@ git clone https://github.com/Stanley-233/MaiBot-Matrix-Adapter.git
 | `access_token` | 可选；填写后优先于密码，需同时填写 `device_id` |
 | `device_id` | 设备 ID；留空自动生成并持久化，**运行中不要修改** |
 | `device_name` | 新设备显示名称 |
+| `display_name` | 账号昵称。保存配置并在连接就绪后点击“应用账号资料”，留空保留原昵称 |
+| `avatar_file` | 头像图片相对于插件数据目录的路径，例如将 `avatar.png` 放入 `data/plugins/stanley.matrix-adapter/` 后填写 `avatar.png`。支持 PNG、JPEG、GIF、WebP，点击“应用账号资料”生效 |
 | `store_passphrase` | 加密存储口令；修改后旧存储无法读取 |
 | `proxy_url` | HTTP/SOCKS 代理；留空直连，不读环境变量 |
 | `sync_timeout_ms` | 长轮询等待时间 |

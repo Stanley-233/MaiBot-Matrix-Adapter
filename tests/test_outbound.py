@@ -41,6 +41,7 @@ sys.modules["matrix_adapter"] = _package
 _spec.loader.exec_module(_package)
 
 from matrix_adapter.client import MatrixSendError, MatrixSession, WindowsSafeStore  # noqa: E402
+from matrix_adapter.plugin import MatrixAdapterPlugin  # noqa: E402
 from matrix_adapter.settings import MatrixSettings  # noqa: E402
 from matrix_adapter.storage import AdapterStore  # noqa: E402
 
@@ -196,6 +197,35 @@ class OutboundEventTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.session, "upload_media", new=AsyncMock(return_value={"url": "mxc://example.org/media"})):
             await self.session.send_media(ROOM, "emoji", b"media", "sticker.png")
         self.assertIsInstance(Event.parse_decrypted_event(self.sent[-1]), StickerEvent)
+
+    async def test_apply_profile_widget_uploads_public_avatar_and_sets_name(self) -> None:
+        plugin = MatrixAdapterPlugin()
+        plugin.set_plugin_config({
+            "plugin": {"config_version": "0.1.0"},
+            "matrix": {"display_name": "新昵称", "avatar_file": "avatar.png"},
+        })
+        plugin._session = self.session
+        self.assertTrue((await plugin.get_config_widget_state())["apply_profile"].disabled)
+        plugin._ready = True
+        avatar = b"\x89PNG\r\n\x1a\nimage"
+        (self.session.data_dir / "avatar.png").write_bytes(avatar)
+        with patch("matrix_adapter.media.upload", new=AsyncMock(return_value={"url": "mxc://example.org/id"})) as upload, patch.object(
+            self.client, "set_avatar", new=AsyncMock()
+        ) as set_avatar, patch.object(self.client, "set_displayname", new=AsyncMock()) as set_name:
+            await plugin.on_config_widget_action("apply_profile")
+        upload.assert_awaited_once_with(self.client, avatar, "avatar.png", "image/png", encrypted=False)
+        set_avatar.assert_awaited_once_with("mxc://example.org/id")
+        set_name.assert_awaited_once_with("新昵称")
+
+    async def test_profile_name_only_and_invalid_avatar(self) -> None:
+        with patch.object(self.client, "set_avatar", new=AsyncMock()) as avatar, patch.object(
+            self.client, "set_displayname", new=AsyncMock()
+        ) as name:
+            await self.session.apply_profile("MaiBot", "")
+            with self.assertRaisesRegex(ValueError, "相对路径"):
+                await self.session.apply_profile("other", "../outside")
+            avatar.assert_not_called()
+            name.assert_awaited_once_with("MaiBot")
 
 
 if __name__ == "__main__":

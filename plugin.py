@@ -59,6 +59,7 @@ class MatrixAdapterPlugin(MaiBotPlugin):
     config_widgets: ClassVar[List[ConfigWidget]] = [
         ConfigWidget(id="connection", kind="status", label="Matrix 连接状态"),
         ConfigWidget(id="reconnect", kind="action", label="重新连接"),
+        ConfigWidget(id="apply_profile", kind="action", label="应用账号资料"),
     ]
 
     def __init__(self) -> None:
@@ -154,9 +155,18 @@ class MatrixAdapterPlugin(MaiBotPlugin):
         return {
             "connection": ConfigWidgetState(text=text, tone=tone),
             "reconnect": ConfigWidgetState(disabled=not configured),
+            "apply_profile": ConfigWidgetState(disabled=not (
+                self._ready and (self.config.matrix.display_name.strip() or self.config.matrix.avatar_file.strip())
+            )),
         }
 
     async def on_config_widget_action(self, action_id: str) -> None:
+        if action_id == "apply_profile":
+            async with self._lifecycle_lock:
+                if not self._ready or self._session is None:
+                    raise RuntimeError("Matrix 网关尚未就绪")
+                await self._session.apply_profile(self.config.matrix.display_name, self.config.matrix.avatar_file)
+            return
         if action_id != "reconnect":
             raise ValueError(f"未知配置页操作: {action_id}")
         async with self._lifecycle_lock:

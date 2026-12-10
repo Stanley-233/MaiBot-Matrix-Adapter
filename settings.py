@@ -42,6 +42,8 @@ class MatrixSettings(PluginConfigBase):
         description="设备 ID；留空时首次登录自动创建并持久化，请勿在运行中修改",
     )
     device_name: str = Field(default="MaiBot", description="新设备在 Matrix 客户端中显示的名称")
+    display_name: str = Field(default="", description="账号昵称；保存后点击“应用账号资料”，留空保留现值")
+    avatar_file: str = Field(default="", description="头像图片在插件数据目录中的相对路径；留空保留现值")
     store_passphrase: str = Field(
         default="",
         repr=False,
