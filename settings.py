@@ -68,7 +68,7 @@ class MatrixSettings(PluginConfigBase):
     send_read_receipt: bool = Field(default=True, description="处理消息后发送已读回执")
     ignore_unverified_devices: bool = Field(
         default=True,
-        description="向未验证设备分享房间密钥；matrix-nio 不支持 cross-signing，关闭后加密房间将无法发送",
+        description="向未验证设备分享房间密钥；关闭后，向需要验证的设备分发密钥时会停止发送",
     )
     plaintext_outbound: bool = Field(
         default=False,

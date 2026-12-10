@@ -199,6 +199,11 @@ class MatrixSession:
                     "或同时填写 matrix.access_token 与 matrix.device_id",
                     fatal=True,
                 )
+            if not settings.ignore_unverified_devices and client.olm:
+                # nio 会持久化宽松模式授予的 ignored 状态。切换策略时撤销这些例外。
+                for device in client.device_store:
+                    if client.olm.is_device_ignored(device):
+                        client.unignore_device(device)
         except Exception:
             await client.close()
             raise
@@ -309,15 +314,8 @@ class MatrixSession:
                     tx_id=tx_id,
                     ignore_unverified_devices=self.settings.ignore_unverified_devices,
                 )
-            except OlmUnverifiedDeviceError:
-                # 没有 cross-signing 时所有设备都未验证，必须显式忽略才能分享房间密钥。
-                response = await self.client.room_send(
-                    room_id,
-                    event_type,
-                    content,
-                    tx_id=tx_id,
-                    ignore_unverified_devices=True,
-                )
+            except OlmUnverifiedDeviceError as exc:
+                raise MatrixSendError(f"房间 {room_id} 有未验证设备，已停止分享密钥: {exc}") from exc
             except (LocalProtocolError, SendRetryError, EncryptionError) as exc:
                 raise MatrixSendError(f"发送到 {room_id} 失败: {exc}") from exc
             if isinstance(response, RoomSendResponse):

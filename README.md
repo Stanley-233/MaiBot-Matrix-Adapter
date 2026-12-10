@@ -57,7 +57,7 @@ git clone https://github.com/Stanley-233/MaiBot-Matrix-Adapter.git
 | `auto_join` | 收到邀请自动加入 |
 | `dm_max_members` | 成员数不超过该值视为私聊，默认 2 |
 | `send_read_receipt` | 处理消息后发已读回执 |
-| `ignore_unverified_devices` | 向未验证设备分享房间密钥，默认开；关闭后加密房间将无法发送 |
+| `ignore_unverified_devices` | 默认允许向未验证设备分享房间密钥。关闭后，遇到需要验证的设备会停止发送 |
 | `plaintext_outbound` | **测试开关**：加密房间也直接发明文消息，存在泄露风险，默认关 |
 | `max_download_mb` | 单个入站附件上限 |
 | `text_chunk_chars` | 单条文本最大字符数，超出拆分 |

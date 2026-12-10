@@ -40,7 +40,7 @@ _package = importlib.util.module_from_spec(_spec)
 sys.modules["matrix_adapter"] = _package
 _spec.loader.exec_module(_package)
 
-from matrix_adapter.client import MatrixSession, WindowsSafeStore  # noqa: E402
+from matrix_adapter.client import MatrixSendError, MatrixSession, WindowsSafeStore  # noqa: E402
 from matrix_adapter.settings import MatrixSettings  # noqa: E402
 from matrix_adapter.storage import AdapterStore  # noqa: E402
 
@@ -146,6 +146,33 @@ class OutboundEventTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["content"]["body"], "hello")
         self.assertEqual(event["content"]["m.mentions"], {"user_ids": [ALICE]})
         self.assertEqual(event["content"]["m.relates_to"], {"m.in_reply_to": {"event_id": "$reply"}})
+
+    async def test_strict_mode_only_shares_after_verification(self) -> None:
+        self.session.settings.ignore_unverified_devices = False
+        with self.assertRaisesRegex(MatrixSendError, "未验证设备"):
+            await self.session.send_text(ROOM, "private")
+        self.assertIsNone(self.group_session)
+        self.assertEqual(self.sent, [])
+        self.client.verify_device(self.client.device_store[ALICE]["RECEIVER"])
+        await self.session.send_text(ROOM, "private")
+        self.assertEqual(self.sent[-1]["content"]["body"], "private")
+
+    async def test_strict_reconnect_revokes_persisted_ignore(self) -> None:
+        device = self.client.device_store[ALICE]["RECEIVER"]
+        self.client.ignore_device(device)
+        self.session.settings.ignore_unverified_devices = False
+        self.session.settings.user_id = BOT
+        self.session.settings.access_token = "test-token"
+        self.session.settings.device_id = "BOT"
+        self.session.store = AsyncMock(spec=AdapterStore)
+        self.session.store.load_account.return_value = None
+        with patch("matrix_adapter.client.AsyncClient", return_value=self.client), patch(
+            "matrix_adapter.client.resolve_homeserver", new=AsyncMock(return_value="https://example.org")
+        ), patch.object(self.client, "restore_login"):
+            await self.session.connect()
+        self.assertFalse(self.client.olm.is_device_ignored(device))
+        with self.assertRaises(MatrixSendError):
+            await self.session.send_text(ROOM, "private")
 
     async def test_plaintext_probe_uses_room_message(self) -> None:
         self.session.settings.plaintext_outbound = True
