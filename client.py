@@ -18,6 +18,7 @@ from nio import (
     LocalProtocolError,
     LoginError,
     OlmUnverifiedDeviceError,
+    RoomGetEventResponse,
     RoomSendError,
     RoomSendResponse,
     SendRetryError,
@@ -326,6 +327,7 @@ class MatrixSession:
         """发送事件；加密房间自动加密，限流时按服务端建议重试。"""
 
         assert self.client is not None
+        tx_id = tx_id or str(uuid4())
         if self.settings.plaintext_outbound:
             return await self._send_plaintext(room_id, event_type, content, tx_id)
         for attempt in range(3):
@@ -356,9 +358,9 @@ class MatrixSession:
         room_id: str,
         event_type: str,
         content: Dict[str, Any],
-        tx_id: Optional[str] = None,
+        tx_id: str,
     ) -> str:
-        """绕过 nio 的 Megolm 加密，直接发送明文事件（仅联调使用）。"""
+        """直接发送明文房间事件，重试时复用同一事务 ID。"""
 
         assert self.client is not None
         for attempt in range(3):
@@ -368,7 +370,7 @@ class MatrixSession:
                     room_id,
                     event_type,
                     content,
-                    tx_id or uuid4(),
+                    tx_id,
                 )
                 response = await self.client._send(
                     RoomSendResponse, method, path, data, response_data=(room_id,)
@@ -384,6 +386,18 @@ class MatrixSession:
                 raise MatrixSendError(f"发送到 {room_id} 失败: {response}")
             raise MatrixSendError(f"发送到 {room_id} 返回未知结果: {response!r}")
         raise MatrixSendError(f"发送到 {room_id} 多次被限流")
+
+    async def get_room_event(self, room_id: str, event_id: str) -> Any:
+        assert self.client is not None
+        response = await self.client.room_get_event(room_id, event_id)
+        if not isinstance(response, RoomGetEventResponse):
+            raise MatrixError(f"当前房间无法读取消息 {event_id}: {response}")
+        return response.event
+
+    async def send_reaction(self, room_id: str, event_id: str, key: str) -> str:
+        # nio 0.26 在加密房间也发送明文 m.reaction；表态本身不需要分发房间密钥。
+        content = {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}}
+        return await self._send_plaintext(room_id, "m.reaction", content, str(uuid4()))
 
     async def send_typing(self, room_id: str, typing: bool, timeout_ms: int = 4000) -> None:
         if self.client is None:

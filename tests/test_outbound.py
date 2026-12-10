@@ -227,6 +227,21 @@ class OutboundEventTest(unittest.IsolatedAsyncioTestCase):
             avatar.assert_not_called()
             name.assert_awaited_once_with("MaiBot")
 
+    async def test_reaction_wire_format_in_plain_and_encrypted_rooms(self) -> None:
+        for encrypted in (False, True):
+            self.client.rooms[ROOM].encrypted = encrypted
+            self.session.settings.ignore_unverified_devices = False
+            with patch.object(self.client, "_send", new=AsyncMock(return_value=RoomSendResponse("$r", ROOM))) as send:
+                self.assertEqual(await self.session.send_reaction(ROOM, "$msg", "👍"), "$r")
+                response, method, path, data = send.await_args.args
+                self.assertIs(response, RoomSendResponse)
+                self.assertEqual(method, "PUT")
+                self.assertIn("/m.reaction/", path)
+                self.assertEqual(json.loads(data)["m.relates_to"], {
+                    "rel_type": "m.annotation", "key": "👍", "event_id": "$msg"
+                })
+                send.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

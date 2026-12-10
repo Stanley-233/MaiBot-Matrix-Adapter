@@ -15,7 +15,9 @@ from maibot_sdk import (
     MaiBotPlugin,
     MessageGateway,
     PluginConfigBase,
+    Tool,
 )
+from maibot_sdk.types import ToolParameterInfo, ToolParamType
 
 from nio import MegolmEvent, ReactionEvent, RoomMessage, StickerEvent
 
@@ -41,6 +43,9 @@ GATEWAY_NAME = "matrix_gateway"
 MAX_GATEWAY_MESSAGE_BYTES = 16 * 1024 * 1024 - 64 * 1024
 TYPING_INTERVAL_SEC = 4.0
 TYPING_MAX_SEC = 180.0
+MESSAGE_ID_PARAM = ToolParameterInfo(
+    name="msg_id", param_type=ToolParamType.STRING, description="当前聊天记录中目标消息的 ID", required=True
+)
 
 
 def validate_message_size(message: Dict[str, Any]) -> None:
@@ -487,31 +492,34 @@ class MatrixAdapterPlugin(MaiBotPlugin):
         if not session_id or not self._ready or self._session is None:
             return {"action": "continue"}
         try:
-            streams = await self._get_streams()
+            room_id = await self._room_for_stream(session_id)
         except Exception as exc:  # noqa: BLE001 - 输入状态失败不影响回复生成
             self.ctx.logger.debug("查询 Matrix 聊天流失败: %s", exc)
             return {"action": "continue"}
-        matches = [stream for stream in streams if stream["session_id"] == session_id]
+        if room_id:
+            self._start_typing(room_id)
+        return {"action": "continue"}
+
+    async def _room_for_stream(self, session_id: str) -> Optional[str]:
+        if not session_id:
+            return None
+        matches = [stream for stream in await self._get_streams() if stream["session_id"] == session_id]
         if len(matches) != 1:
-            return {"action": "continue"}
+            return None
         stream = matches[0]
         if (
             stream.get("platform") != PLATFORM
             or stream.get("account_id") != self._account_id
             or stream.get("scope")
         ):
-            return {"action": "continue"}
+            return None
         target = stream.get("group_id") if stream.get("is_group_session") else stream.get("user_id")
         if not target:
-            return {"action": "continue"}
+            return None
         room_id = str(target)
         if room_id.startswith("@"):
-            mapped = await self._require_store().room_for_user(room_id)
-            if mapped is None:
-                return {"action": "continue"}
-            room_id = mapped
-        self._start_typing(room_id)
-        return {"action": "continue"}
+            return await self._require_store().room_for_user(room_id)
+        return room_id
 
     async def _get_streams(self) -> List[Dict[str, Any]]:
         streams = await self.ctx.chat.get_all_streams(platform=PLATFORM)
@@ -557,6 +565,38 @@ class MatrixAdapterPlugin(MaiBotPlugin):
             await task
 
     # ---------------------------------------------------------------- 出站发送
+
+    async def _tool_room(self, stream_id: str) -> tuple[MatrixSession, str]:
+        session = self._session
+        if session is None or not self._ready:
+            raise ValueError("Matrix 网关尚未就绪")
+        room_id = await self._room_for_stream(stream_id)
+        if not room_id or self._session is not session:
+            raise ValueError("无法确定当前 Matrix 聊天的房间")
+        return session, room_id
+
+    @Tool(
+        "matrix_react", platforms=PLATFORM, description="为当前 Matrix 聊天的一条消息添加 emoji 表态。",
+        parameters=[MESSAGE_ID_PARAM, ToolParameterInfo(
+            name="key", param_type=ToolParamType.STRING, description="要添加的 emoji", required=True
+        )],
+    )
+    async def tool_react(self, msg_id: str, key: str, stream_id: str = "", **kwargs: Any) -> Dict[str, Any]:
+        try:
+            async with self._send_lock:
+                session, room_id = await self._tool_room(stream_id)
+                target, key = msg_id.strip(), key.strip()
+                if not target.startswith("$") or not key:
+                    raise ValueError("请提供 Matrix 消息 ID 和表态")
+                cached = await self._require_store().message_meta(target)
+                if cached is None:
+                    await session.get_room_event(room_id, target)
+                elif cached["room_id"] != room_id:
+                    raise ValueError("目标消息不在当前房间内")
+                event_id = await session.send_reaction(room_id, target, key)
+            return {"success": True, "content": f"已添加 {key} 表态", "event_id": event_id}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
 
     @MessageGateway(
         name=GATEWAY_NAME,
